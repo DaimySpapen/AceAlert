@@ -152,7 +152,7 @@ client.once('clientReady', async () => {
     console.log(`${client.user.tag} is online`);
     client.user.setActivity({name: 'AceOfCreation', type: ActivityType.Listening});
     await checkNewVideo();
-    setInterval(checkNewVideo, 3 ^ 60 * 1000);
+    setInterval(checkNewVideo, 3 * 60_000);
     startHttpServer();
 });
 
