@@ -1,0 +1,9 @@
+[Unit]
+Description=Update AceAlert daily at 03:00 UK time
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/London
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

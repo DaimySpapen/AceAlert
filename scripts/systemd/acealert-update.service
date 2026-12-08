@@ -1,0 +1,10 @@
+[Unit]
+Description=Update AceAlert dependencies and container
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/cygnea/Documents/AceAlert
+ExecStart=/bin/bash scripts/update-container.sh

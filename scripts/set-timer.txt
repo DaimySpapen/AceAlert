@@ -1,0 +1,15 @@
+1. Open scripts/systemd/acealert-update.service and change "WorkingDirectory=/opt/acealert" to the full path of the project folder
+
+2. Run these commands from the project folder:
+sudo install -m 644 scripts/systemd/acealert-update.service scripts/systemd/acealert-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now acealert-update.timer
+
+3. Check the next scheduled update: "systemctl list-timers acealert-update.timer"
+
+Updates run daily at 03:00 UK time, adjusting automatically for daylight saving.
+The timer remains enabled after a server restart.
+
+To view update logs: "sudo journalctl -u acealert-update.service"
+
+To turn off automatic updates: "sudo systemctl disable --now acealert-update.timer"
