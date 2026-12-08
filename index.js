@@ -116,7 +116,12 @@ async function checkNewVideo() {
             return;
         }
 
-        const unseenVideos = videos.filter(video => !database.hasVideo(video.id));
+        const now = Date.now();
+        const oldestAllowed = now - 15 * 60_000;
+        const unseenVideos = videos.filter(video => {
+            const published = Date.parse(video.publishedAt);
+            return published >= oldestAllowed && published <= now && !database.hasVideo(video.id);
+        });
         unseenVideos.reverse(); // send the oldest ones first
 
         for (const video of unseenVideos) {
