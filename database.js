@@ -54,6 +54,7 @@ const statements = {
             (id, published_at, status)
         VALUES (?, ?, ?)
     `),
+    markVideoSent: db.prepare("UPDATE videos SET status = 'sent' WHERE id = ? AND status = 'pending'"),
     getVideos: db.prepare(`
         SELECT * FROM videos
         ORDER BY published_at DESC
@@ -80,7 +81,7 @@ function addVideo(id, publishedAt, status = 'sent') {
         throw new Error(`Invalid publishedAt for video ${id}: ${publishedAt}`);
     }
     
-    statements.addVideo.run(id, publishedAt, status);
+    return statements.addVideo.run(id, publishedAt, status).changes === 1;
 }
 
 function getVideos(limit = 20) {
@@ -128,6 +129,7 @@ function healthCheck() {
 export default {
     hasVideo,
     addVideo,
+    markVideoSent: id => statements.markVideoSent.run(id),
     getVideos,
     isInitialized,
     initialize,

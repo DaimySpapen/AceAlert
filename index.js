@@ -70,16 +70,21 @@ async function fetchWithRetries(url) {
 }
 
 // function to send a new video to Discord
-async function notifyVideo(videoId, channelName) {
+async function notifyVideo(video, channelName) {
     const channel = await client.channels.fetch(process.env.DISCORD_CHANNEL_ID);
     if (!channel || ! channel.isTextBased()) {
         throw new Error('Discord notification channel unavailable');
     }
 
+    // Keep the claim if delivery is interrupted, so later polls skip this video.
+    if (!database.addVideo(video.id, video.publishedAt, 'pending')) return;
+
     await channel.send(
         `Hey @everyone, ${channelName} just posted a new video! 🎥 Check it out:\n` +
-        `https://www.youtube.com/watch?v=${videoId}`
+        `https://www.youtube.com/watch?v=${video.id}`
     );
+    database.markVideoSent(video.id);
+    console.log(`Notified video: ${video.id}`);
 }
 
 // function to check for new videos
@@ -126,18 +131,10 @@ async function checkNewVideo() {
 
         for (const video of unseenVideos) {
             try {
-                await notifyVideo(video.id, 'AceOfCreation');
-
-                database.addVideo(
-                    video.id,
-                    video.publishedAt,
-                    'sent'
-                );
-
-                console.log(`Notified video: ${video.id}`);
+                await notifyVideo(video, 'AceOfCreation');
             } catch (err) {
                 console.error(`Failed to notify video ${video.id}: ${err}`);
-                break; // retry next time
+                break;
             }
         }
     } catch (err) {
