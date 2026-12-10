@@ -32,7 +32,7 @@ async function fetchChannelStats() {
 
             const data = await response.json();
             if (data.error) {
-                retries++;
+                tries++;
             } else {
                 return data;
             }
@@ -50,13 +50,14 @@ async function getChannelStats() {
     }
 
     const data = await fetchChannelStats();
-    if (!data || !Array.isArray(data.items)) {
+    const channel = data?.items?.[0];
+    if (!channel?.statistics || !channel.snippet) {
         return null;
     }
-    
-    statsCache.data = data;
+
+    statsCache.data = channel;
     statsCache.expiresAt = Date.now() + 15 * 60_000;
-    return data;
+    return channel;
 }
 
 export default {
@@ -66,11 +67,10 @@ export default {
     async execute (interaction) {
         await interaction.deferReply();
 
-        const channelData = await getChannelStats();
-        if (!channelData) {
+        const stats = await getChannelStats();
+        if (!stats) {
             return interaction.editReply({content: 'Failed to fetch channel stats', flags: 64});
         }
-        const stats = channelData.items[0];
 
         const { subscriberCount, videoCount, viewCount } = stats.statistics;
         const { title, thumbnails, publishedAt } = stats.snippet;

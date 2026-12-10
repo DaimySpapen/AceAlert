@@ -1,7 +1,13 @@
-1. Open scripts/systemd/acealert-update.service and change "WorkingDirectory=/opt/acealert" to the full path of the project folder
+1. The updater runs as root. Start with an empty /opt/acealert and create a
+   root-owned checkout there. Keep the checkout and its contents writable only
+   by root. Run these commands from the directory containing your configured .env.
 
-2. Run these commands from the project folder:
-sudo install -m 644 scripts/systemd/acealert-update.service scripts/systemd/acealert-update.timer /etc/systemd/system/
+sudo install -d -o root -g root -m 0700 /opt/acealert
+sudo git clone https://github.com/DaimySpapen/AceAlert.git /opt/acealert
+sudo install -o root -g root -m 0600 .env /opt/acealert/.env
+
+2. Install both units from the protected checkout.
+sudo install -m 0644 /opt/acealert/scripts/systemd/acealert-update.service /opt/acealert/scripts/systemd/acealert-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now acealert-update.timer
 

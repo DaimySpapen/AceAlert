@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "fs";
+import { mkdirSync } from "fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "path";
 
@@ -7,15 +7,16 @@ const databasePath = path.join(dataDir, 'bot.db');
 
 mkdirSync(dataDir, {recursive: true});
 
-const isNewDatabase = !existsSync(databasePath);
 const db = new DatabaseSync(databasePath, {timeout: 5000});
 
 db.exec('PRAGMA journal_mode = DELETE');
 db.exec('PRAGMA synchronous = FULL');
 
-if (isNewDatabase) {
+if (db.prepare('PRAGMA schema_version').get().schema_version === 0) {
+    // Both tables become visible together if two instances start on an empty database.
     db.exec(`
-        CREATE TABLE videos (
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS videos (
             id TEXT PRIMARY KEY,
             published_at TEXT NOT NULL,
             status TEXT NOT NULL
@@ -23,11 +24,12 @@ if (isNewDatabase) {
             processed_at TEXT NOT NULL
                 DEFAULT CURRENT_TIMESTAMP
         );
-        
-        CREATE TABLE settings (
+
+        CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+        COMMIT;
     `);
 } else {
     const result = db.prepare('PRAGMA integrity_check').get();
@@ -48,11 +50,22 @@ if (isNewDatabase) {
 }
 
 const statements = {
-    hasVideo: db.prepare('SELECT 1 FROM videos WHERE id = ?'),
+    getVideo: db.prepare(`
+        SELECT status, processed_at,
+            datetime(processed_at) <= datetime('now', '-1 minute') AS retry_due
+        FROM videos WHERE id = ?
+    `),
     addVideo: db.prepare(`
         INSERT OR IGNORE INTO videos
-            (id, published_at, status)
-        VALUES (?, ?, ?)
+            (id, published_at, status, processed_at)
+        VALUES (?, ?, ?, ?)
+    `),
+    reclaimPending: db.prepare(`
+        UPDATE videos SET processed_at = ?
+        WHERE id = ? AND status = 'pending' AND processed_at = ?
+    `),
+    releasePending: db.prepare(`
+        DELETE FROM videos WHERE id = ? AND status = 'pending' AND processed_at = ?
     `),
     markVideoSent: db.prepare("UPDATE videos SET status = 'sent' WHERE id = ? AND status = 'pending'"),
     getVideos: db.prepare(`
@@ -69,19 +82,15 @@ const statements = {
     `)
 };
 
-function hasVideo(id) {
-    return statements.hasVideo.get(id) !== undefined;
-}
-
-function addVideo(id, publishedAt, status = 'sent') {
+function addVideo(id, publishedAt, status = 'sent', processedAt = new Date().toISOString()) {
     if (typeof id !== 'string' || !id) {
         throw new Error(`Invalid video ID: ${id}`);
     }
     if (typeof publishedAt !== 'string' || !publishedAt) {
         throw new Error(`Invalid publishedAt for video ${id}: ${publishedAt}`);
     }
-    
-    return statements.addVideo.run(id, publishedAt, status).changes === 1;
+
+    return statements.addVideo.run(id, publishedAt, status, processedAt).changes === 1;
 }
 
 function getVideos(limit = 20) {
@@ -93,18 +102,16 @@ function isInitialized() {
 }
 
 function initialize(videos) {
-    if (isInitialized()) {
-        throw new Error('Database is already initialized');
-    }
-
     db.exec('BEGIN IMMEDIATE');
 
     try {
-        for (const video of videos) {
-            addVideo(video.id, video.publishedAt, 'skipped');
-        }
+        if (!isInitialized()) {
+            for (const video of videos) {
+                addVideo(video.id, video.publishedAt, 'skipped');
+            }
 
-        statements.setSetting.run('initialized', 'true');
+            statements.setSetting.run('initialized', 'true');
+        }
         db.exec('COMMIT');
     } catch (err) {
         db.exec('ROLLBACK')
@@ -127,8 +134,11 @@ function healthCheck() {
 }
 
 export default {
-    hasVideo,
+    hasVideo: id => statements.getVideo.get(id) !== undefined,
+    getVideo: id => statements.getVideo.get(id),
     addVideo,
+    reclaimPending: (id, previous, now) => statements.reclaimPending.run(now, id, previous).changes === 1,
+    releasePending: (id, attempt) => statements.releasePending.run(id, attempt),
     markVideoSent: id => statements.markVideoSent.run(id),
     getVideos,
     isInitialized,

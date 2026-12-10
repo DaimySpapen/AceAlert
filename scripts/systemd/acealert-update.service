@@ -6,5 +6,5 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/cygnea/Documents/AceAlert
+WorkingDirectory=/opt/acealert
 ExecStart=/bin/bash scripts/update-container.sh

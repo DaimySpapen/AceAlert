@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Collection, ActivityType } from "discord.js";
+import { Client, GatewayIntentBits, Collection, ActivityType, PermissionFlagsBits, RESTEvents } from "discord.js";
 import { startHttpServer } from "./healthCheck.js";
 import database from "./database.js";
 import { fileURLToPath } from "url";
@@ -8,11 +8,13 @@ import path from "path";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const playlistId = process.env.YOUTUBE_UPLOADS_PLAYLIST_ID?.trim();
+if (!playlistId) throw new Error('YOUTUBE_UPLOADS_PLAYLIST_ID is required to poll uploads');
+
 const client = new Client({intents: [GatewayIntentBits.Guilds]});
 client.commands = new Collection();
 
-const dataDir = process.env.DATA_DIR || __dirname;
-await fs.mkdir(dataDir, {recursive: true});
+const maxVideoAgeMs = 15 * 60_000;
 let isCheckingVideo = false;
 
 const apiKeys = [
@@ -69,20 +71,66 @@ async function fetchWithRetries(url) {
     return null;
 }
 
-// function to send a new video to Discord
+async function wasAnnounced(channel, content, publishedAt) {
+    if (channel.guild && !channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ReadMessageHistory)) {
+        throw new Error('Read Message History is required to verify a pending notification');
+    }
+
+    let before;
+    while (true) {
+        const messages = await channel.messages.fetch({limit: 100, before, cache: false});
+        if (messages.some(message => message.author.id === client.user.id && message.content === content)) {
+            return true;
+        }
+        if (messages.size < 100 || messages.last().createdTimestamp < publishedAt) return false;
+        before = messages.last().id;
+    }
+}
+
 async function notifyVideo(video, channelName) {
+    const previous = database.getVideo(video.id);
+    if (previous && (previous.status !== 'pending' || !previous.retry_due)) return;
+
     const channel = await client.channels.fetch(process.env.DISCORD_CHANNEL_ID);
-    if (!channel || ! channel.isTextBased()) {
+    if (!channel?.isSendable()) {
         throw new Error('Discord notification channel unavailable');
     }
 
-    // Keep the claim if delivery is interrupted, so later polls skip this video.
-    if (!database.addVideo(video.id, video.publishedAt, 'pending')) return;
+    const content = `Hey @everyone, ${channelName} just posted a new video! 🎥 Check it out:\n` +
+        `https://www.youtube.com/watch?v=${video.id}`;
+    const published = Date.parse(video.publishedAt);
+    if (previous && await wasAnnounced(channel, content, published)) {
+        database.markVideoSent(video.id);
+        return;
+    }
 
-    await channel.send(
-        `Hey @everyone, ${channelName} just posted a new video! 🎥 Check it out:\n` +
-        `https://www.youtube.com/watch?v=${video.id}`
-    );
+    const now = new Date();
+    if (now.getTime() - published > maxVideoAgeMs) {
+        database.addVideo(video.id, video.publishedAt, 'skipped');
+        return;
+    }
+    const attempt = now.toISOString();
+    const claimed = previous
+        ? database.reclaimPending(video.id, previous.processed_at, attempt)
+        : database.addVideo(video.id, video.publishedAt, 'pending', attempt);
+    if (!claimed) return;
+
+    // A rejection on a retry cannot rule out delivery on an earlier attempt.
+    let retried = false;
+    function trackRetry(request) {
+        if (request.data.body?.nonce === video.id && request.retries > 0) retried = true;
+    }
+    client.rest.on(RESTEvents.Response, trackRetry);
+    try {
+        await channel.send({content, nonce: video.id, enforceNonce: true});
+    } catch (err) {
+        if (!retried && err.status >= 400 && err.status < 500 && err.status !== 408) {
+            database.releasePending(video.id, attempt);
+        }
+        throw err;
+    } finally {
+        client.rest.off(RESTEvents.Response, trackRetry);
+    }
     database.markVideoSent(video.id);
     console.log(`Notified video: ${video.id}`);
 }
@@ -93,7 +141,6 @@ async function checkNewVideo() {
     isCheckingVideo = true;
 
     try {
-        const playlistId = process.env.YOUTUBE_UPLOADS_PLAYLIST_ID;
         const url =
             'https://www.googleapis.com/youtube/v3/playlistItems' +
             `?playlistId=${playlistId}` +
@@ -113,7 +160,7 @@ async function checkNewVideo() {
             id: item.contentDetails.videoId,
             publishedAt: item.contentDetails.videoPublishedAt
         }));
-        
+
         // first-run initialization
         if (!database.isInitialized()) {
             database.initialize(videos);
@@ -122,19 +169,17 @@ async function checkNewVideo() {
         }
 
         const now = Date.now();
-        const oldestAllowed = now - 15 * 60_000;
-        const unseenVideos = videos.filter(video => {
+        for (const video of videos.reverse()) { // send the oldest ones first
             const published = Date.parse(video.publishedAt);
-            return published >= oldestAllowed && published <= now && !database.hasVideo(video.id);
-        });
-        unseenVideos.reverse(); // send the oldest ones first
-
-        for (const video of unseenVideos) {
+            if (!Number.isFinite(published) || published > now) continue;
+            if (now - published > maxVideoAgeMs) {
+                database.addVideo(video.id, video.publishedAt, 'skipped');
+                continue;
+            }
             try {
                 await notifyVideo(video, 'AceOfCreation');
             } catch (err) {
                 console.error(`Failed to notify video ${video.id}: ${err}`);
-                break;
             }
         }
     } catch (err) {
